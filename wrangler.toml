@@ -1,0 +1,8 @@
+name = "ranking-viva"
+pages_build_output_dir = "public"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ranking-viva"
+database_id = "43376178-3493-4f18-8565-9a1cd64db831"

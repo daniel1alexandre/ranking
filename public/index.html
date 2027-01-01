@@ -142,6 +142,20 @@ img{max-width:100%;display:block;}
   font-size:12px;color:var(--text-muted);text-align:center;
 }
 
+#sync-status{margin-bottom:8px;}
+#auth-btn{width:100%;justify-content:center;}
+
+/* MODO PÚBLICO: esconde tudo que altera dados */
+.readonly [onclick*="Matches."],.readonly [onclick*="Register."],.readonly [onclick*="'register'"],.readonly [data-view="register"],
+.readonly [onclick*="initStages"],.readonly [onclick*="closeRegistrations"],.readonly [onclick*="closeStage"],
+.readonly [onclick*="openGroupMethod"],.readonly [onclick*="removeReg"],.readonly [onclick*="Views.Stages.openModal"],
+.readonly [onclick*="autoGenerate"],.readonly [onclick*="Views.Athletes.openModal"],.readonly [onclick*="Views.Athletes.delete"],
+.readonly [onclick*="Views.Courts."],.readonly #view-courts .card,.readonly .stage-card div:has(> [onclick*="closeRegistrations"]),.readonly [onchange*="updateStatus"],
+.readonly #view-athletes th:nth-child(4),.readonly #view-athletes th:nth-child(5),
+.readonly #view-athletes th:nth-child(8),.readonly #view-athletes td:nth-child(4),
+.readonly #view-athletes td:nth-child(5),.readonly #view-athletes td:nth-child(8){display:none!important;}
+.readonly [draggable]{pointer-events:none;}
+
 /* MAIN CONTENT */
 .main-content{
   margin-left:240px;
@@ -726,6 +740,8 @@ select.form-control option{background:var(--bg-dark);color:var(--text-primary);}
   .sidebar{width:64px;}
   .sidebar-logo h1,.sidebar-logo span,.nav-item span:not(.nav-icon),.nav-label{display:none;}
   .nav-item{justify-content:center;padding:12px;}
+  .sidebar-footer{padding:10px 4px;font-size:10px;}
+  #auth-btn{padding:8px 4px;} #auth-btn span{display:none;}
   .main-content{margin-left:64px;padding:16px;max-width:calc(100vw - 64px);}
   .hero-banner{flex-direction:column;align-items:flex-start!important;gap:20px!important;padding:20px!important;}
   .hero-banner img{width:120px!important;height:120px!important;}
@@ -802,7 +818,10 @@ select.form-control option{background:var(--bg-dark);color:var(--text-primary);}
         </div>
       </div>
     </nav>
-    <div class="sidebar-footer">Beach Tennis Pro v1.0</div>
+    <div class="sidebar-footer">
+      <div id="sync-status" role="status">🟡 Conectando…</div>
+      <button id="auth-btn" class="btn btn-secondary btn-sm" onclick="Sync.toggleAuth()">🔒<span> Organizador</span></button>
+    </div>
   </aside>
 
   <!-- MAIN -->
@@ -1364,18 +1383,47 @@ select.form-control option{background:var(--bg-dark);color:var(--text-primary);}
 </div>
 
 <!-- TOAST CONTAINER -->
+<div id="modal-login" class="modal-overlay">
+  <div class="modal" style="max-width:380px;">
+    <div class="modal-header">
+      <div class="modal-title">Entrar como organizador</div>
+      <button class="modal-close" aria-label="Fechar" onclick="Modal.close('modal-login')">✕</button>
+    </div>
+    <form onsubmit="event.preventDefault();Sync.login()">
+      <div class="modal-body">
+        <input type="text" name="username" value="organizador" autocomplete="username" hidden>
+        <label class="form-label" for="login-password">Senha</label>
+        <input type="password" class="form-control" id="login-password" autocomplete="current-password" required>
+        <div id="login-error" role="alert" style="color:var(--red);font-size:13px;margin-top:8px;min-height:18px;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="Modal.close('modal-login')">Cancelar</button>
+        <button type="submit" class="btn btn-primary" id="login-submit">Entrar</button>
+      </div>
+    </form>
+  </div>
+</div>
 <div id="toast-container"></div>
 
 <script>
 // ============================================================
-// DATA STORE
+// DATA STORE (compartilhado: o servidor guarda, este aparelho mantém uma cópia)
 // ============================================================
 const DB = {
+  _cache: {},
   get(key, def = null) {
-    try { const v = localStorage.getItem('bt_' + key); return v ? JSON.parse(v) : def; } catch { return def; }
+    const v = this._cache[key];
+    return v === undefined ? def : JSON.parse(JSON.stringify(v));
   },
   set(key, value) {
-    try { localStorage.setItem('bt_' + key, JSON.stringify(value)); } catch(e) { console.error(e); }
+    const ops = Sync.core.diff(this._cache[key], value, [key]);
+    if (ops.length && !Sync.admin) {
+      Toast.show('Entre como organizador para alterar.', 'error');
+      Sync.openLogin();
+      throw new Error('Somente organizadores podem alterar.');
+    }
+    this._cache[key] = JSON.parse(JSON.stringify(value));
+    if (ops.length) Sync.push(ops);
   },
   athletes() { return this.get('athletes', []); },
   saveAthletes(d) { this.set('athletes', d); },
@@ -1439,6 +1487,146 @@ function stageBadge(status) {
   };
   return map[status] || map.upcoming;
 }
+
+// ============================================================
+// SINCRONIZAÇÃO
+// ============================================================
+const Sync = {
+  core: null, version: 0, admin: false, online: true,
+  pending: [], sending: 0, _busy: false, _timer: null, _stale: false,
+
+  async start() {
+    this.core = await import('./sync-core.js');
+    try { this.pending = JSON.parse(localStorage.getItem('rv_pendentes')) || []; } catch { this.pending = []; }
+    while (!await this.pull()) await new Promise(r => setTimeout(r, 3000));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.tick(); });
+    window.addEventListener('online', () => this.tick());
+    this.schedule();
+  },
+
+  // Organizadores atualizam a cada 4 s; público a cada 10 s; aba oculta não consulta
+  schedule() {
+    clearTimeout(this._timer);
+    this._timer = setTimeout(() => this.tick(), this.admin ? 4000 : 10000);
+  },
+  async tick() {
+    if (!document.hidden || this.pending.length) {
+      if (this.pending.length && this.admin) await this.flush(); else await this.pull();
+    }
+    if (this._stale) this.refresh();
+    this.schedule();
+  },
+
+  async request(path, options) {
+    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const res = await fetch('/api/' + path, { ...options, signal: ctrl.signal, cache: 'no-store' });
+      const body = await res.json();
+      this.online = true;
+      return { status: res.status, body };
+    } catch { this.online = false; return { status: 0, body: {} }; }
+    finally { clearTimeout(t); }
+  },
+
+  async pull() {
+    if (this._busy) return true;
+    this._busy = true;
+    const { status, body } = await this.request(`state?v=${this.version}&a=${this.admin ? 1 : 0}`);
+    this._busy = false;
+    if (status === 200 && !body.unchanged) this.receive(body);
+    this.renderStatus();
+    return status === 200;
+  },
+
+  receive({ state, version, admin }) {
+    const expired = this.admin && !admin;
+    this.admin = admin; this.version = version;
+    // O que ainda não foi enviado continua valendo por cima do que chegou
+    DB._cache = this.core.applyOps(state, this.pending);
+    DB._cache.stages.forEach(s => ['M', 'F'].forEach(g => Scoring.computeResults(s, g)));
+    if (expired) Toast.show('Sua sessão de organizador terminou. Entre novamente.', 'warning', 6000);
+    this.refresh();
+  },
+
+  push(ops) {
+    this.pending.push(...ops);
+    this.savePending();
+    // Junta as gravações feitas na mesma ação
+    clearTimeout(this._flushTimer);
+    this._flushTimer = setTimeout(() => this.flush(), 50);
+  },
+  savePending() {
+    try {
+      if (this.pending.length) localStorage.setItem('rv_pendentes', JSON.stringify(this.pending));
+      else localStorage.removeItem('rv_pendentes');
+    } catch (e) { console.error(e); }
+    this.renderStatus();
+  },
+
+  async flush() {
+    if (!this.pending.length) return;
+    if (this._busy) { this._flushTimer = setTimeout(() => this.flush(), 200); return; }
+    this._busy = true;
+    const n = Math.min(this.pending.length, 5000);
+    const { status, body } = await this.request('state', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ops: this.pending.slice(0, n) }),
+    });
+    this._busy = false;
+    if (status === 200) { this.pending.splice(0, n); this.savePending(); this.receive(body); }
+    else if (status === 401) { this.admin = false; this.version = 0; Toast.show('Entre novamente para enviar as alterações pendentes.', 'warning', 6000); this.openLogin(); }
+    else if (status >= 400 && status < 500) {
+      this.pending.splice(0, n); this.savePending(); this.version = 0;
+      Toast.show('Alteração recusada: ' + (body.error || 'erro'), 'error', 6000);
+      await this.pull();
+    }
+    this.renderStatus();
+  },
+
+  // Redesenha a tela atual sem apagar o que está sendo digitado
+  refresh() {
+    document.body.classList.toggle('readonly', !this.admin);
+    this.renderStatus();
+    if (!App.ready) return;
+    const active = document.activeElement;
+    const typing = App.currentView === 'courts' && active?.closest?.('#view-courts') && /INPUT|SELECT/.test(active.tagName);
+    this._stale = !!(typing || Views.Schedule._dragData);
+    if (!this._stale) App.refresh();
+  },
+
+  renderStatus() {
+    const n = this.pending.length;
+    $('sync-status').textContent = n ? (this.admin ? '🟡 Enviando…' : '🟡 Entre para enviar') : this.online ? '🟢 Ao vivo' : '🔴 Sem conexão';
+    if (n && !this.online) $('sync-status').textContent = '🔴 Sem conexão — será enviado';
+    $('auth-btn').innerHTML = this.admin ? '🔓<span> Sair</span>' : '🔒<span> Organizador</span>';
+    $('auth-btn').title = this.admin ? 'Sair do modo organizador' : 'Entrar como organizador';
+  },
+
+  openLogin() { $('login-password').value = ''; $('login-error').textContent = ''; Modal.open('modal-login'); $('login-password').focus(); },
+  async login() {
+    const btn = $('login-submit'); btn.disabled = true;
+    const { status, body } = await this.request('login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('login-password').value }),
+    });
+    btn.disabled = false;
+    if (status !== 200) { $('login-error').textContent = body.error || 'Sem conexão. Tente de novo.'; return; }
+    $('login-password').value = '';
+    Modal.close('modal-login');
+    while (this._busy) await new Promise(r => setTimeout(r, 100));
+    this.version = 0;
+    await this.pull();
+    if (this.admin) Toast.show('Modo organizador ativado.', 'success');
+    await this.flush();
+    this.schedule();
+  },
+  async toggleAuth() {
+    if (!this.admin) return this.openLogin();
+    if (this.pending.length && !confirm('Há alterações ainda não enviadas, que serão perdidas. Sair mesmo assim?')) return;
+    const { status } = await this.request('logout', { method: 'POST' });
+    if (status !== 200) { Toast.show('Sem conexão. Tente sair de novo.', 'error'); return; }
+    this.pending = []; this.savePending();
+    location.reload();
+  },
+};
 
 // ============================================================
 // SCORING ENGINE
@@ -1514,17 +1702,19 @@ const Scoring = {
     const stages = DB.stages();
     const st = stages.find(s => s.id === stageId);
     if (!st) return;
-    const groups = (st.groups && st.groups[gender]) || [];
-    if (!groups.length) return;
-    const athletes = DB.athletes();
+    this.computeResults(st, gender);
+    DB.saveStages(stages);
+  },
+
+  computeResults(st, gender) {
     if (!st.results) st.results = {};
     st.results[gender] = {};
+    const groups = (st.groups && st.groups[gender]) || [];
     groups.filter(g => this.groupCounts(g, st)).forEach(g => {
-      this.computeGroupStandings(g, athletes).filter(s => s.played > 0).forEach((s, i) => {
+      this.computeGroupStandings(g).filter(s => s.played > 0).forEach((s, i) => {
         st.results[gender][s.id] = { pos: i + 1, pts: this.pts(i + 1) };
       });
     });
-    DB.saveStages(stages);
   },
 
   // Get season totals
@@ -1831,7 +2021,24 @@ const App = {
     else if (view === 'podium') Views.Podium.render();
   },
 
+  // Atualiza a tela atual quando chegam dados de outro aparelho
+  refresh() {
+    const v = this.currentView;
+    if (v === 'register') {
+      const keep = $('reg-stage-select').value;
+      Views.Register.render(keep || null);
+    } else if (v === 'scoreboard') {
+      if (!Views.Scoreboard._stageId) Views.Scoreboard.render();
+      else Views.Scoreboard.onStageChange();
+    } else if (v === 'podium') Views.Podium.renderPodium();
+    else if (v === 'stage-detail') Views.Stages.renderDetail(this.stageDetailId);
+    else if (v === 'courts') Views.Courts.render();
+    else if (v === 'athletes') Views.Athletes.render();
+    else ({ dashboard: Views.Dashboard, stages: Views.Stages, groups: Views.Groups, schedule: Views.Schedule, ranking: Views.Ranking })[v]?.render();
+  },
+
   init() {
+    this.ready = true;
     document.querySelectorAll('.nav-item[data-view]').forEach(el => {
       el.addEventListener('click', () => this.navigate(el.dataset.view));
     });
@@ -3167,41 +3374,9 @@ const Views = {
 // ============================================================
 // INIT
 // ============================================================
-document.addEventListener('DOMContentLoaded', () => {
-  // Seed demo data if empty
-  if (!DB.athletes().length) {
-    const demoAthletes = [
-      {id:'a1',name:'Carlos Silva',gender:'M',contact:'11999990001',birthdate:'1990-03-15',createdAt:Date.now()},
-      {id:'a2',name:'Rafael Mendes',gender:'M',contact:'11999990002',birthdate:'1992-07-22',createdAt:Date.now()},
-      {id:'a3',name:'Bruno Costa',gender:'M',contact:'11999990003',birthdate:'1988-11-05',createdAt:Date.now()},
-      {id:'a4',name:'Diego Alves',gender:'M',contact:'11999990004',birthdate:'1995-01-30',createdAt:Date.now()},
-      {id:'a5',name:'Thiago Lima',gender:'M',contact:'11999990005',birthdate:'1993-09-12',createdAt:Date.now()},
-      {id:'a6',name:'Lucas Ferreira',gender:'M',contact:'11999990006',birthdate:'1991-04-18',createdAt:Date.now()},
-      {id:'a7',name:'Marcos Souza',gender:'M',contact:'11999990007',birthdate:'1994-06-25',createdAt:Date.now()},
-      {id:'a8',name:'Pedro Oliveira',gender:'M',contact:'11999990008',birthdate:'1996-12-08',createdAt:Date.now()},
-      {id:'a9',name:'Ana Paula',gender:'F',contact:'11999990009',birthdate:'1993-05-14',createdAt:Date.now()},
-      {id:'a10',name:'Fernanda Lima',gender:'F',contact:'11999990010',birthdate:'1991-08-20',createdAt:Date.now()},
-      {id:'a11',name:'Juliana Costa',gender:'F',contact:'11999990011',birthdate:'1994-02-11',createdAt:Date.now()},
-      {id:'a12',name:'Camila Rocha',gender:'F',contact:'11999990012',birthdate:'1992-10-07',createdAt:Date.now()},
-    ];
-    DB.saveAthletes(demoAthletes);
-  }
-
-  if (!DB.courts().length) {
-    DB.saveCourts([
-      {id:'c1',name:'Quadra 1',surface:'Areia',covered:false,capacity:200,status:'free'},
-      {id:'c2',name:'Quadra 2',surface:'Areia',covered:true,capacity:150,status:'free'},
-      {id:'c3',name:'Quadra 3',surface:'Areia',covered:false,capacity:100,status:'free'},
-    ]);
-  }
-
-  if (!DB.stages().length) {
-    Views.Stages.initStages();
-  }
-
-  // Corrige pontos gravados por versões anteriores
-  DB.stages().forEach(s => ['M', 'F'].forEach(g => Scoring.updateSeasonRanking(s.id, g)));
-
+document.addEventListener('DOMContentLoaded', async () => {
+  document.addEventListener('dragend', () => { Views.Schedule._dragData = null; });
+  await Sync.start();
   App.init();
 });
 </script>
