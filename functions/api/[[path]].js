@@ -1,8 +1,10 @@
 import { applyOps, initialState, validOp } from '../../public/sync-core.js';
+import { register } from '../../server/register.js';
 
 const COOKIE = 'rv_sessao';
 const SESSION_MS = 7 * 24 * 3600 * 1000;
 const WINDOW_MS = 15 * 60 * 1000, MAX_TRIES = 10;
+const REG_WINDOW_MS = 3600 * 1000, MAX_REGS = 100; // por conexão: o Wi-Fi da arena é compartilhado
 const MAX_BODY = 500_000, MAX_STATE = 1_800_000; // o D1 aceita até 2 MB por linha
 const MIN_PASSWORD = 8;
 
@@ -56,27 +58,47 @@ async function patchState(req, env, body) {
   if (!await isAdmin(req, env)) return json({ error: 'Entre como organizador para alterar.' }, 401);
   const ops = body?.ops;
   if (!Array.isArray(ops) || !ops.length || ops.length > 5000 || !ops.every(validOp)) return json({ error: 'Alteração inválida.' }, 400);
+  return save(env, true, state => { applyOps(state, ops); });
+}
+
+async function publicRegister(req, env, body) {
+  const ip = 'inscricao:' + await sha256(req.headers.get('CF-Connecting-IP') || 'local');
+  if (await countAttempt(env, ip, REG_WINDOW_MS) > MAX_REGS) return json({ error: 'Muitas inscrições desta conexão. Tente mais tarde ou fale com o organizador.' }, 429);
+  return save(env, await isAdmin(req, env), state => {
+    const r = register(state, body);
+    return r.error ? json({ error: r.error }, r.status) : undefined;
+  });
+}
+
+// Aplica `change` sobre o estado atual. Se ela devolver uma resposta, nada é gravado.
+async function save(env, admin, change) {
   for (let i = 0; i < 12; i++) {
     const cur = await load(env);
-    applyOps(cur.state, ops);
+    const refused = change(cur.state);
+    if (refused) return refused;
     const data = JSON.stringify(cur.state);
     if (new TextEncoder().encode(data).length > MAX_STATE) return json({ error: 'Limite de dados do torneio atingido.' }, 413);
     // Só grava se ninguém gravou no meio; senão, refaz sobre a versão nova
     const r = await env.DB.prepare('UPDATE state SET version = version + 1, data = ?, updated_at = ? WHERE id = 1 AND version = ?')
       .bind(data, Date.now(), cur.version).run();
-    if (r.meta.changes === 1) return json(view({ version: cur.version + 1, state: cur.state }, true));
+    if (r.meta.changes === 1) return json(view({ version: cur.version + 1, state: cur.state }, admin));
     await new Promise(ok => setTimeout(ok, 20 + Math.random() * 60 * (i + 1)));
   }
   return json({ error: 'Muitas alterações ao mesmo tempo.' }, 503);
 }
 
+async function countAttempt(env, key, windowMs) {
+  const now = Date.now();
+  const row = await env.DB.prepare(`INSERT INTO login_attempts (ip, count, reset_at) VALUES (?1, 1, ?2)
+    ON CONFLICT(ip) DO UPDATE SET count = CASE WHEN reset_at < ?3 THEN 1 ELSE count + 1 END,
+      reset_at = CASE WHEN reset_at < ?3 THEN ?2 ELSE reset_at END RETURNING count`).bind(key, now + windowMs, now).first();
+  return row.count;
+}
+
 async function login(req, env, body) {
   if (!configured(env)) return json({ error: 'A senha de organizador ainda não foi configurada.' }, 503);
   const now = Date.now(), ip = await sha256(req.headers.get('CF-Connecting-IP') || 'local');
-  const row = await env.DB.prepare(`INSERT INTO login_attempts (ip, count, reset_at) VALUES (?1, 1, ?2)
-    ON CONFLICT(ip) DO UPDATE SET count = CASE WHEN reset_at < ?3 THEN 1 ELSE count + 1 END,
-      reset_at = CASE WHEN reset_at < ?3 THEN ?2 ELSE reset_at END RETURNING count`).bind(ip, now + WINDOW_MS, now).first();
-  if (row.count > MAX_TRIES) return json({ error: 'Muitas tentativas. Aguarde 15 minutos.' }, 429);
+  if (await countAttempt(env, ip, WINDOW_MS) > MAX_TRIES) return json({ error: 'Muitas tentativas. Aguarde 15 minutos.' }, 429);
 
   const sent = typeof body?.password === 'string' ? body.password : '';
   const [a, b] = await Promise.all([sha256(sent), sha256(env.ADMIN_PASSWORD)]);
@@ -110,6 +132,7 @@ export async function onRequest({ request: req, env, params }) {
     let body;
     try { body = text ? JSON.parse(text) : {}; } catch { return json({ error: 'JSON inválido.' }, 400); }
     if (route === 'PATCH state') return await patchState(req, env, body);
+    if (route === 'POST register') return await publicRegister(req, env, body);
     if (route === 'POST login') return await login(req, env, body);
     if (route === 'POST logout') return await logout(req, env);
     return json({ error: 'Não encontrado.' }, 404);

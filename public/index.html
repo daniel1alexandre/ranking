@@ -146,7 +146,7 @@ img{max-width:100%;display:block;}
 #auth-btn{width:100%;justify-content:center;}
 
 /* MODO PÚBLICO: esconde tudo que altera dados */
-.readonly [onclick*="Matches."],.readonly [onclick*="Register."],.readonly [onclick*="'register'"],.readonly [data-view="register"],
+.readonly [onclick*="Matches."],.readonly .admin-only,body:not(.readonly) .public-only,
 .readonly [onclick*="initStages"],.readonly [onclick*="closeRegistrations"],.readonly [onclick*="closeStage"],
 .readonly [onclick*="openGroupMethod"],.readonly [onclick*="removeReg"],.readonly [onclick*="Views.Stages.openModal"],
 .readonly [onclick*="autoGenerate"],.readonly [onclick*="Views.Athletes.openModal"],.readonly [onclick*="Views.Athletes.delete"],
@@ -740,6 +740,8 @@ select.form-control option{background:var(--bg-dark);color:var(--text-primary);}
   .sidebar{width:64px;}
   .sidebar-logo h1,.sidebar-logo span,.nav-item span:not(.nav-icon),.nav-label{display:none;}
   .nav-item{justify-content:center;padding:12px;}
+  .form-row{grid-template-columns:minmax(0,1fr)!important;}
+  .grid-2,.grid-3{grid-template-columns:minmax(0,1fr)!important;}
   .sidebar-footer{padding:10px 4px;font-size:10px;}
   #auth-btn{padding:8px 4px;} #auth-btn span{display:none;}
   .main-content{margin-left:64px;padding:16px;max-width:calc(100vw - 64px);}
@@ -966,16 +968,16 @@ select.form-control option{background:var(--bg-dark);color:var(--text-primary);}
             <div id="reg-stage-info" class="hidden"></div>
           </div>
           <div class="card" id="reg-form-card">
-            <div class="card-title mb-12">👤 Buscar ou Cadastrar Atleta</div>
-            <div class="form-group">
+            <div class="card-title mb-12"><span class="admin-only">👤 Buscar ou Cadastrar Atleta</span><span class="public-only">👤 Seus dados</span></div>
+            <div class="form-group admin-only">
               <label class="form-label">Buscar atleta existente</label>
               <div class="search-bar" style="max-width:100%;">
                 <span class="search-icon">🔍</span>
                 <input type="text" id="reg-athlete-search" placeholder="Digite o nome..." oninput="Views.Register.searchAthletes()">
               </div>
             </div>
-            <div id="reg-search-results" class="mb-12"></div>
-            <div class="section-divider"><span>ou cadastrar novo atleta</span></div>
+            <div id="reg-search-results" class="mb-12 admin-only"></div>
+            <div class="section-divider admin-only"><span>ou cadastrar novo atleta</span></div>
             <div class="form-row">
               <div class="form-group">
                 <label class="form-label">Nome completo *</label>
@@ -992,15 +994,16 @@ select.form-control option{background:var(--bg-dark);color:var(--text-primary);}
             </div>
             <div class="form-row">
               <div class="form-group">
-                <label class="form-label">Contato (WhatsApp)</label>
-                <input type="text" class="form-control" id="reg-contact" placeholder="(XX) XXXXX-XXXX">
+                <label class="form-label">Contato (WhatsApp)<span class="public-only"> *</span></label>
+                <input type="tel" class="form-control" id="reg-contact" placeholder="(XX) XXXXX-XXXX">
               </div>
               <div class="form-group">
                 <label class="form-label">Data de nascimento</label>
                 <input type="date" class="form-control" id="reg-birthdate">
               </div>
             </div>
-            <button class="btn btn-primary w-full" onclick="Views.Register.submit()">✍️ Inscrever Atleta</button>
+            <p class="public-only" style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">Seu nome aparece para todos. WhatsApp e data de nascimento ficam visíveis só para os organizadores.</p>
+            <button class="btn btn-primary w-full" id="reg-submit" onclick="Views.Register.submit()">✍️ Inscrever Atleta</button>
           </div>
         </div>
         <div>
@@ -1601,7 +1604,9 @@ const Sync = {
     $('auth-btn').title = this.admin ? 'Sair do modo organizador' : 'Entrar como organizador';
   },
 
-  openLogin() { $('login-password').value = ''; $('login-error').textContent = ''; Modal.open('modal-login'); $('login-password').focus(); },
+  openLogin() {
+    $('login-password').value = ''; $('login-error').textContent = ''; Modal.open('modal-login'); $('login-password').focus();
+  },
   async login() {
     const btn = $('login-submit'); btn.disabled = true;
     const { status, body } = await this.request('login', {
@@ -2532,6 +2537,7 @@ const Views = {
       const sel = $('reg-stage-select');
       sel.innerHTML = '<option value="">Selecione a etapa...</option>' +
         stages.map(s => `<option value="${s.id}">Etapa ${s.number}${s.sponsor?' — '+esc(s.sponsor):''}</option>`).join('');
+      if (!preSelectStageId && stages.length === 1) preSelectStageId = stages[0].id;
       if (preSelectStageId) {
         sel.value = preSelectStageId;
         this.onStageChange();
@@ -2589,6 +2595,7 @@ const Views = {
       const name = $('reg-name').value.trim();
       const gender = $('reg-gender').value;
       if (!name || !gender) { Toast.show('Nome e categoria são obrigatórios.', 'error'); return; }
+      if (!Sync.admin) return this.submitPublic({ stageId, name, gender, contact: $('reg-contact').value, birthdate: $('reg-birthdate').value });
 
       let athletes = DB.athletes();
       const sameName = a => a.name.trim().toLowerCase() === name.toLowerCase();
@@ -2619,6 +2626,25 @@ const Views = {
       $('reg-name').value = ''; $('reg-contact').value = ''; $('reg-birthdate').value = '';
       $('reg-athlete-search').value = ''; $('reg-search-results').innerHTML = '';
       this.renderLists();
+    },
+
+    // Inscrição do próprio atleta: o servidor confere tudo antes de gravar
+    async submitPublic(data) {
+      const btn = $('reg-submit');
+      btn.disabled = true;
+      const { status, body } = await Sync.request('register', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+      });
+      btn.disabled = false;
+      if (status !== 200) {
+        Toast.show(body.error || 'Sem conexão. Sua inscrição não foi confirmada; tente de novo.', 'error', 6000);
+        if (status === 409) Sync.pull();
+        return;
+      }
+      ['reg-name', 'reg-contact', 'reg-birthdate', 'reg-gender'].forEach(id => $(id).value = '');
+      Sync.receive(body);
+      this.setGenderTab(data.gender);
+      Toast.show(`${data.name}, sua inscrição foi confirmada!`, 'success', 6000);
     },
 
     setGenderTab(g) {
