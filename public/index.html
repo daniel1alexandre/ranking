@@ -921,6 +921,7 @@ select.form-control option{background:var(--bg-dark);color:var(--text-primary);}
           <div class="page-subtitle">10 etapas — gerencie patrocinadores, datas e status</div>
         </div>
         <div class="page-header-right">
+          <button class="btn btn-secondary admin-only" id="backup-btn" onclick="Sync.downloadCopy()">💾 Baixar cópia do torneio</button>
           <button class="btn btn-secondary" onclick="Views.Stages.initStages()">🔄 Inicializar Etapas</button>
         </div>
       </div>
@@ -1623,6 +1624,29 @@ const Sync = {
     await this.flush();
     this.schedule();
   },
+  // Baixa os dados direto do servidor, para a cópia incluir o que outros organizadores gravaram
+  async downloadCopy() {
+    const btn = $('backup-btn');
+    btn.disabled = true;
+    try {
+      while (this._busy) await new Promise(r => setTimeout(r, 100));
+      await this.flush();
+      if (this.pending.length) { Toast.show('Há alterações ainda não enviadas. Tente de novo quando estiver "Ao vivo".', 'error', 6000); return; }
+      const { status, body } = await this.request('state');
+      if (status !== 200) { Toast.show('Sem conexão. A cópia não foi baixada.', 'error'); return; }
+      if (!body.admin) { Toast.show('Entre como organizador para baixar a cópia.', 'error'); this.openLogin(); return; }
+      const d = new Date();
+      const name = `ranking-viva-${d.getFullYear()}-${fmt(d.getMonth()+1)}-${fmt(d.getDate())}-${fmt(d.getHours())}h${fmt(d.getMinutes())}.json`;
+      const copy = { app: 'ranking-viva', formato: 1, geradoEm: d.toISOString(), versao: body.version, dados: body.state };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(copy, null, 2)], { type: 'application/json' }));
+      const a = document.createElement('a');
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      Toast.show('Cópia gerada. Ela contém telefones: guarde em lugar seguro.', 'success', 6000);
+    } finally { btn.disabled = false; }
+  },
+
   async toggleAuth() {
     if (!this.admin) return this.openLogin();
     if (this.pending.length && !confirm('Há alterações ainda não enviadas, que serão perdidas. Sair mesmo assim?')) return;
