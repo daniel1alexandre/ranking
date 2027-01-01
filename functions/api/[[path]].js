@@ -1,11 +1,12 @@
 import { applyOps, initialState, validOp } from '../../public/sync-core.js';
+import { cleanState } from '../../public/backup-core.js';
 import { register } from '../../server/register.js';
 
 const COOKIE = 'rv_sessao';
 const SESSION_MS = 7 * 24 * 3600 * 1000;
 const WINDOW_MS = 15 * 60 * 1000, MAX_TRIES = 10;
 const REG_WINDOW_MS = 3600 * 1000, MAX_REGS = 100; // por conexão: o Wi-Fi da arena é compartilhado
-const MAX_BODY = 500_000, MAX_STATE = 1_800_000; // o D1 aceita até 2 MB por linha
+const MAX_BODY = 500_000, MAX_RESTORE = 2_500_000, MAX_STATE = 1_800_000; // o D1 aceita até 2 MB por linha
 const MIN_PASSWORD = 8;
 
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
@@ -70,11 +71,23 @@ async function publicRegister(req, env, body) {
   });
 }
 
+// Troca tudo pelos dados da cópia, só se nada mudou desde a cópia de segurança feita antes
+async function restore(req, env, body) {
+  if (!await isAdmin(req, env)) return json({ error: 'Entre como organizador para restaurar.' }, 401);
+  let clean;
+  try { clean = cleanState(body?.dados); } catch (e) { return json({ error: 'Cópia inválida: ' + e.message + '.' }, 400); }
+  return save(env, true, (state, version) => {
+    if (version !== body.versao) return json({ error: 'Os dados mudaram neste instante. Nada foi substituído; tente de novo.' }, 409);
+    Object.keys(state).forEach(k => delete state[k]);
+    Object.assign(state, clean);
+  });
+}
+
 // Aplica `change` sobre o estado atual. Se ela devolver uma resposta, nada é gravado.
 async function save(env, admin, change) {
   for (let i = 0; i < 12; i++) {
     const cur = await load(env);
-    const refused = change(cur.state);
+    const refused = change(cur.state, cur.version);
     if (refused) return refused;
     const data = JSON.stringify(cur.state);
     if (new TextEncoder().encode(data).length > MAX_STATE) return json({ error: 'Limite de dados do torneio atingido.' }, 413);
@@ -128,10 +141,11 @@ export async function onRequest({ request: req, env, params }) {
     const origin = req.headers.get('Origin');
     if (origin && origin !== new URL(req.url).origin) return json({ error: 'Origem não permitida.' }, 403);
     const text = await req.text();
-    if (text.length > MAX_BODY) return json({ error: 'Alteração grande demais.' }, 413);
+    if (text.length > (route === 'POST restore' ? MAX_RESTORE : MAX_BODY)) return json({ error: 'Alteração grande demais.' }, 413);
     let body;
     try { body = text ? JSON.parse(text) : {}; } catch { return json({ error: 'JSON inválido.' }, 400); }
     if (route === 'PATCH state') return await patchState(req, env, body);
+    if (route === 'POST restore') return await restore(req, env, body);
     if (route === 'POST register') return await publicRegister(req, env, body);
     if (route === 'POST login') return await login(req, env, body);
     if (route === 'POST logout') return await logout(req, env);

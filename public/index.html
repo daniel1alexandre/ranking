@@ -922,6 +922,8 @@ select.form-control option{background:var(--bg-dark);color:var(--text-primary);}
         </div>
         <div class="page-header-right">
           <button class="btn btn-secondary admin-only" id="backup-btn" onclick="Sync.downloadCopy()">💾 Baixar cópia do torneio</button>
+          <button class="btn btn-secondary admin-only" onclick="$('restore-file').click()">♻️ Restaurar cópia</button>
+          <input type="file" id="restore-file" accept=".json,application/json" hidden onchange="Sync.chooseCopy(this)">
           <button class="btn btn-secondary" onclick="Views.Stages.initStages()">🔄 Inicializar Etapas</button>
         </div>
       </div>
@@ -1387,6 +1389,26 @@ select.form-control option{background:var(--bg-dark);color:var(--text-primary);}
 </div>
 
 <!-- TOAST CONTAINER -->
+<div id="modal-restore" class="modal-overlay">
+  <div class="modal" style="max-width:460px;">
+    <div class="modal-header">
+      <div class="modal-title">Restaurar cópia</div>
+      <button class="modal-close" aria-label="Fechar" onclick="Modal.close('modal-restore')">✕</button>
+    </div>
+    <div class="modal-body">
+      <p id="restore-date" style="margin-bottom:12px;"></p>
+      <div class="table-wrapper"><table class="table">
+        <thead><tr><th></th><th>Agora</th><th>Na cópia</th></tr></thead>
+        <tbody id="restore-summary"></tbody>
+      </table></div>
+      <p style="margin-top:12px;font-size:13px;color:var(--yellow);">⚠️ Todos os dados atuais serão trocados pelos da cópia, para todas as pessoas. Antes da troca, uma cópia dos dados atuais é baixada neste aparelho.</p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="Modal.close('modal-restore')">Cancelar</button>
+      <button class="btn btn-danger" id="restore-confirm" onclick="Sync.restoreCopy()">Substituir os dados</button>
+    </div>
+  </div>
+</div>
 <div id="modal-login" class="modal-overlay">
   <div class="modal" style="max-width:380px;">
     <div class="modal-header">
@@ -1500,7 +1522,7 @@ const Sync = {
   pending: [], sending: 0, _busy: false, _timer: null, _stale: false,
 
   async start() {
-    this.core = await import('./sync-core.js');
+    [this.core, this.backup] = await Promise.all([import('./sync-core.js'), import('./backup-core.js')]);
     try { this.pending = JSON.parse(localStorage.getItem('rv_pendentes')) || []; } catch { this.pending = []; }
     while (!await this.pull()) await new Promise(r => setTimeout(r, 3000));
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.tick(); });
@@ -1629,21 +1651,64 @@ const Sync = {
     const btn = $('backup-btn');
     btn.disabled = true;
     try {
-      while (this._busy) await new Promise(r => setTimeout(r, 100));
-      await this.flush();
-      if (this.pending.length) { Toast.show('Há alterações ainda não enviadas. Tente de novo quando estiver "Ao vivo".', 'error', 6000); return; }
-      const { status, body } = await this.request('state');
-      if (status !== 200) { Toast.show('Sem conexão. A cópia não foi baixada.', 'error'); return; }
-      if (!body.admin) { Toast.show('Entre como organizador para baixar a cópia.', 'error'); this.openLogin(); return; }
-      const d = new Date();
-      const name = `ranking-viva-${d.getFullYear()}-${fmt(d.getMonth()+1)}-${fmt(d.getDate())}-${fmt(d.getHours())}h${fmt(d.getMinutes())}.json`;
-      const copy = { app: 'ranking-viva', formato: 1, geradoEm: d.toISOString(), versao: body.version, dados: body.state };
-      const url = URL.createObjectURL(new Blob([JSON.stringify(copy, null, 2)], { type: 'application/json' }));
-      const a = document.createElement('a');
-      a.href = url; a.download = name;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-      Toast.show('Cópia gerada. Ela contém telefones: guarde em lugar seguro.', 'success', 6000);
+      if (await this.saveCopy('ranking-viva')) Toast.show('Cópia gerada. Ela contém telefones: guarde em lugar seguro.', 'success', 6000);
+    } finally { btn.disabled = false; }
+  },
+
+  // Gera o arquivo e devolve a versão copiada, ou null se não deu
+  async saveCopy(prefix) {
+    while (this._busy) await new Promise(r => setTimeout(r, 100));
+    await this.flush();
+    if (this.pending.length) { Toast.show('Há alterações ainda não enviadas. Tente de novo quando estiver "Ao vivo".', 'error', 6000); return null; }
+    const { status, body } = await this.request('state');
+    if (status !== 200) { Toast.show('Sem conexão. A cópia não foi baixada.', 'error'); return null; }
+    if (!body.admin) { Toast.show('Entre como organizador primeiro.', 'error'); this.openLogin(); return null; }
+    const d = new Date();
+    const name = `${prefix}-${d.getFullYear()}-${fmt(d.getMonth()+1)}-${fmt(d.getDate())}-${fmt(d.getHours())}h${fmt(d.getMinutes())}.json`;
+    const copy = { app: 'ranking-viva', formato: 1, geradoEm: d.toISOString(), versao: body.version, dados: body.state };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(copy, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return body.version;
+  },
+
+  async chooseCopy(input) {
+    const file = input.files[0];
+    input.value = '';
+    if (!file) return;
+    this._copy = null;
+    try {
+      if (file.size > 3_000_000) throw new Error('O arquivo é grande demais para ser uma cópia do torneio.');
+      this._copy = this.backup.readCopy(await file.text());
+    } catch (e) { Toast.show(e.message, 'error', 6000); return; }
+    const { createdAt, state } = this._copy;
+    const now = this.backup.summary(DB._cache), then = this.backup.summary(state);
+    $('restore-date').textContent = isNaN(createdAt) ? 'Cópia sem data registrada.' : `Cópia feita em ${createdAt.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}.`;
+    $('restore-summary').innerHTML = Object.keys(then).map(k => `<tr><td>${k}</td><td>${now[k]}</td><td style="font-weight:700;">${then[k]}</td></tr>`).join('');
+    Modal.open('modal-restore');
+  },
+
+  async restoreCopy() {
+    if (!this._copy) return;
+    const btn = $('restore-confirm');
+    btn.disabled = true;
+    try {
+      const versao = await this.saveCopy('ranking-viva-antes-de-restaurar');
+      if (!versao) return;
+      const { status, body } = await this.request('restore', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ versao, dados: this._copy.state }),
+      });
+      if (status !== 200) {
+        Toast.show(body.error || 'Sem resposta do servidor. Confira os dados antes de tentar de novo.', 'error', 8000);
+        this.version = 0; await this.pull();
+        return;
+      }
+      this._copy = null;
+      Modal.close('modal-restore');
+      this.receive(body);
+      Toast.show('Cópia restaurada para todos.', 'success', 6000);
     } finally { btn.disabled = false; }
   },
 
