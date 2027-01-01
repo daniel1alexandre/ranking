@@ -726,7 +726,9 @@ select.form-control option{background:var(--bg-dark);color:var(--text-primary);}
   .sidebar{width:64px;}
   .sidebar-logo h1,.sidebar-logo span,.nav-item span:not(.nav-icon),.nav-label{display:none;}
   .nav-item{justify-content:center;padding:12px;}
-  .main-content{margin-left:64px;padding:16px;}
+  .main-content{margin-left:64px;padding:16px;max-width:calc(100vw - 64px);}
+  .hero-banner{flex-direction:column;align-items:flex-start!important;gap:20px!important;padding:20px!important;}
+  .hero-banner img{width:120px!important;height:120px!important;}
   .scoreboard-header{margin:-16px -16px 16px;}
 }
 
@@ -810,7 +812,7 @@ select.form-control option{background:var(--bg-dark);color:var(--text-primary);}
     <div id="view-dashboard" class="view active">
 
       <!-- HERO BANNER -->
-      <div style="
+      <div class="hero-banner" style="
         position:relative;overflow:hidden;
         border-radius:20px;margin-bottom:28px;
         background:linear-gradient(135deg,rgba(0,10,30,0.95) 0%,rgba(6,9,26,0.9) 100%);
@@ -1397,7 +1399,7 @@ const Toast = {
     const t = document.createElement('div');
     t.className = `toast ${type}`;
     const icons = { info: 'ℹ️', success: '✅', error: '❌', warning: '⚠️' };
-    t.innerHTML = `<span>${icons[type]||'ℹ️'}</span><span>${msg}</span>`;
+    t.innerHTML = `<span>${icons[type]||'ℹ️'}</span><span>${esc(msg)}</span>`;
     c.appendChild(t);
     setTimeout(() => t.remove(), ms);
   }
@@ -1406,6 +1408,9 @@ const Modal = {
   open(id) { $(id).classList.add('open'); },
   close(id) { $(id).classList.remove('open'); }
 };
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
 function fmt(n) { return n >= 10 ? n : '0' + n; }
 function dateFmt(d) {
   if (!d) return '—';
@@ -1418,7 +1423,7 @@ function initials(name) {
   return (p[0][0] + (p[p.length-1][0] || '')).toUpperCase();
 }
 function avatarEl(name, color = '#00d4ff', size = 36) {
-  return `<div style="width:${size}px;height:${size}px;border-radius:50%;background:rgba(${hexToRgb(color)},0.15);border:2px solid rgba(${hexToRgb(color)},0.4);display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:${size*0.35}px;color:${color};">${initials(name)}</div>`;
+  return `<div style="width:${size}px;height:${size}px;border-radius:50%;background:rgba(${hexToRgb(color)},0.15);border:2px solid rgba(${hexToRgb(color)},0.4);display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:${size*0.35}px;color:${color};">${esc(initials(name))}</div>`;
 }
 function hexToRgb(hex) {
   hex = hex.replace('#','');
@@ -1447,7 +1452,7 @@ const Scoring = {
     const ptCfg = DB.ptConfig();
     const s = {};
     group.athleteIds.forEach(id => {
-      s[id] = { id, wins: 0, losses: 0, gamesFor: 0, gamesAgainst: 0, pointsFor: 0, pointsAgainst: 0, directWins: {} };
+      s[id] = { id, played: 0, wins: 0, losses: 0, gamesFor: 0, gamesAgainst: 0, pointsFor: 0, pointsAgainst: 0, directWins: {} };
     });
     group.matches.forEach(m => {
       if (m.status !== 'done' || !m.score) return;
@@ -1458,44 +1463,65 @@ const Scoring = {
         if (sa > sb) winsA++; else if (sb > sa) winsB++;
         gfA += sa; gfB += sb;
       });
+      if (winsA === winsB) return; // sem vencedor: não conta
       const aWins = winsA > winsB;
       a.forEach(pid => {
         if (!s[pid]) return;
+        s[pid].played++;
         s[pid].gamesFor += gfA; s[pid].gamesAgainst += gfB;
         if (aWins) { s[pid].wins++; b.forEach(op => { s[pid].directWins[op] = (s[pid].directWins[op]||0)+1; }); }
         else s[pid].losses++;
       });
       b.forEach(pid => {
         if (!s[pid]) return;
+        s[pid].played++;
         s[pid].gamesFor += gfB; s[pid].gamesAgainst += gfA;
         if (!aWins) { s[pid].wins++; a.forEach(op => { s[pid].directWins[op] = (s[pid].directWins[op]||0)+1; }); }
         else s[pid].losses++;
       });
     });
     const arr = Object.values(s);
-    arr.sort((a, b) => {
-      if (b.wins !== a.wins) return b.wins - a.wins;
-      const sb = b.gamesFor - b.gamesAgainst, sa = a.gamesFor - a.gamesAgainst;
-      if (sb !== sa) return sb - sa;
-      return 0;
+    // Desempate: vitórias, saldo de games, confronto direto entre os empatados, games a favor
+    const saldo = x => x.gamesFor - x.gamesAgainst;
+    arr.forEach(x => {
+      x.direct = arr.filter(y => y !== x && y.wins === x.wins && saldo(y) === saldo(x))
+        .reduce((n, y) => n + (x.directWins[y.id] || 0) - (y.directWins[x.id] || 0), 0);
     });
+    arr.sort((a, b) => b.wins - a.wins || saldo(b) - saldo(a) || b.direct - a.direct || b.gamesFor - a.gamesFor);
     arr.forEach((item, i) => item.pos = i + 1);
     return arr;
   },
 
-  // Update season ranking after all matches in a stage are done
+  matchDecided(m) {
+    if (m.status !== 'done' || !m.score) return false;
+    const diff = m.score.reduce((n, s) => n + Math.sign((parseInt(s.a) || 0) - (parseInt(s.b) || 0)), 0);
+    return diff !== 0;
+  },
+
+  // Um grupo só pontua com todos os jogos decididos ou, se a etapa foi encerrada, com ao menos um
+  groupCounts(group, stage) {
+    const decided = group.matches.filter(m => this.matchDecided(m)).length;
+    return decided > 0 && (decided === group.matches.length || stage.status === 'closed');
+  },
+
+  pendingMatches(stage) {
+    return ['M', 'F'].flatMap(g => stage.groups?.[g] || [])
+      .flatMap(g => g.matches).filter(m => !this.matchDecided(m)).length;
+  },
+
+  // Recalcula do zero os pontos da etapa na categoria
   updateSeasonRanking(stageId, gender) {
     const stages = DB.stages();
     const st = stages.find(s => s.id === stageId);
     if (!st) return;
     const groups = (st.groups && st.groups[gender]) || [];
+    if (!groups.length) return;
     const athletes = DB.athletes();
-    groups.forEach(g => {
-      const standings = this.computeGroupStandings(g, athletes);
-      standings.forEach(s => {
-        if (!st.results) st.results = {};
-        if (!st.results[gender]) st.results[gender] = {};
-        st.results[gender][s.id] = { pos: s.pos, pts: this.pts(s.pos) };
+    if (!st.results) st.results = {};
+    st.results[gender] = {};
+    groups.filter(g => this.groupCounts(g, st)).forEach(g => {
+      this.computeGroupStandings(g, athletes).filter(s => s.played > 0).forEach((s, i) => {
+        st.results[gender][s.id] = { pos: i + 1, pts: this.pts(i + 1) };
       });
     });
     DB.saveStages(stages);
@@ -1504,7 +1530,8 @@ const Scoring = {
   // Get season totals
   getSeasonRanking(gender) {
     const stages = DB.stages();
-    const athletes = DB.athletes().filter(a => a.gender === gender);
+    const everyone = DB.athletes();
+    const athletes = everyone.filter(a => a.gender === gender && !a.deleted);
     const totals = {};
     athletes.forEach(a => {
       totals[a.id] = { id: a.id, name: a.name, stagePoints: {}, total: 0 };
@@ -1513,8 +1540,8 @@ const Scoring = {
       if (!st.results || !st.results[gender]) return;
       Object.entries(st.results[gender]).forEach(([aid, data]) => {
         if (!totals[aid]) {
-          const ath = athletes.find(a => a.id === aid);
-          totals[aid] = { id: aid, name: ath ? ath.name : '?', stagePoints: {}, total: 0 };
+          const ath = everyone.find(a => a.id === aid);
+          totals[aid] = { id: aid, name: ath ? ath.name : 'Atleta removido', stagePoints: {}, total: 0 };
         }
         totals[aid].stagePoints[st.number] = data.pts;
         totals[aid].total += data.pts;
@@ -1548,6 +1575,17 @@ const Scoring = {
 // GROUP MANAGER
 // ============================================================
 const GroupManager = {
+  // Divide em grupos de 4 sem deixar ninguém sozinho (5 = 3+2, 9 = 3+3+3, 13 = 4+3+3+3)
+  split(ids) {
+    const n = ids.length;
+    let sizes;
+    if (n === 5) sizes = [3, 2];
+    else if (n > 5 && n % 4 === 1) sizes = [...Array((n - 9) / 4).fill(4), 3, 3, 3];
+    else sizes = [...Array(Math.floor(n / 4)).fill(4), ...(n % 4 ? [n % 4] : [])];
+    let start = 0;
+    return sizes.map(size => ids.slice(start, start += size));
+  },
+
   form(stageId, gender, method) {
     const stages = DB.stages();
     const stage = stages.find(s => s.id === stageId);
@@ -1563,18 +1601,10 @@ const GroupManager = {
       orderedIds = this._methodB(regs, gender, stage, stages);
     }
 
-    // Split into groups of 4
-    const groups = [];
-    for (let i = 0; i < orderedIds.length; i += 4) {
-      const slice = orderedIds.slice(i, i + 4);
+    const groups = this.split(orderedIds).map((ids, i) => {
       const gId = DB.uid();
-      groups.push({
-        id: gId,
-        number: Math.floor(i / 4) + 1,
-        athleteIds: slice,
-        matches: this._generateMatches(slice, gId),
-      });
-    }
+      return { id: gId, number: i + 1, athleteIds: ids, matches: this._generateMatches(ids, gId) };
+    });
 
     if (!stage.groups) stage.groups = {};
     stage.groups[gender] = groups;
@@ -1818,7 +1848,7 @@ const Views = {
   Dashboard: {
     render() {
       const stages = DB.stages();
-      const athletes = DB.athletes();
+      const athletes = DB.athletes().filter(a => !a.deleted);
       const activeStages = stages.filter(s => s.status === 'active').length;
       const openStages = stages.filter(s => s.status === 'open').length;
       const doneStages = stages.filter(s => s.status === 'closed').length;
@@ -1835,7 +1865,7 @@ const Views = {
         <div class="stage-card ${s.status === 'open' ? 'status-open' : s.status === 'active' ? 'status-active' : ''} mb-8" onclick="App.navigate('stage-detail','${s.id}')">
           <div class="stage-num">${s.number}</div>
           <div class="stage-title">Etapa ${s.number}</div>
-          <div class="stage-sponsor">${s.sponsor || 'Sem patrocinador'}</div>
+          <div class="stage-sponsor">${esc(s.sponsor) || 'Sem patrocinador'}</div>
           <div class="stage-meta">${stageBadge(s.status)}${s.eventDate ? `<span style="font-size:12px;color:var(--text-muted);">📅 ${dateFmt(s.eventDate)}</span>` : ''}</div>
         </div>
       `).join('') : '<div class="empty-state"><div class="icon">📅</div><h3>Sem etapas</h3><p>Inicialize as etapas na seção Etapas.</p></div>';
@@ -1849,7 +1879,7 @@ const Views = {
           <tbody>${arr.map((r, i) => `
             <tr class="${i<3?`ranking-row-${i+1}`:''}">
               <td><span class="rank-num rank-${i+1<=3?i+1:'n'}">${i+1<=3?['🥇','🥈','🥉'][i]:i+1}</span></td>
-              <td style="font-weight:600;">${r.name}</td>
+              <td style="font-weight:600;">${esc(r.name)}</td>
               <td class="pts-cell">${r.total}</td>
             </tr>`).join('')}
           </tbody>
@@ -1864,7 +1894,7 @@ const Views = {
   Athletes: {
     _all: [],
     render() {
-      this._all = DB.athletes();
+      this._all = DB.athletes().filter(a => !a.deleted);
       this.filter();
     },
     filter() {
@@ -1882,9 +1912,9 @@ const Views = {
         const pts = Scoring.getSeasonRanking(a.gender).find(r => r.id === a.id)?.total || 0;
         return `<tr>
           <td>${i+1}</td>
-          <td><div style="display:flex;align-items:center;gap:10px;">${avatarEl(a.name, a.gender==='M'?'#00d4ff':'#a855f7')}<span style="font-weight:600;">${a.name}</span></div></td>
+          <td><div style="display:flex;align-items:center;gap:10px;">${avatarEl(a.name, a.gender==='M'?'#00d4ff':'#a855f7')}<span style="font-weight:600;">${esc(a.name)}</span></div></td>
           <td><span class="badge badge-${a.gender.toLowerCase()}">${a.gender === 'M' ? '👨 Masculino' : '👩 Feminino'}</span></td>
-          <td style="color:var(--text-secondary);">${a.contact || '—'}</td>
+          <td style="color:var(--text-secondary);">${esc(a.contact) || '—'}</td>
           <td style="color:var(--text-secondary);">${dateFmt(a.birthdate)}</td>
           <td style="color:var(--cyan);">${stagesPlayed}</td>
           <td class="pts-cell">${pts}</td>
@@ -1931,7 +1961,8 @@ const Views = {
     },
     delete(id) {
       if (!confirm('Remover atleta? Suas inscrições e resultados serão mantidos.')) return;
-      const athletes = DB.athletes().filter(a => a.id !== id);
+      // Mantém só o nome, para o histórico; apaga os dados pessoais
+      const athletes = DB.athletes().map(a => a.id === id ? { id: a.id, name: a.name, gender: a.gender, deleted: true } : a);
       DB.saveAthletes(athletes);
       Toast.show('Atleta removido.', 'info');
       this.render();
@@ -1952,7 +1983,7 @@ const Views = {
         return `<div class="stage-card ${s.status === 'open' ? 'status-open' : s.status === 'active' ? 'status-active' : ''}" onclick="App.navigate('stage-detail','${s.id}')">
           <div class="stage-num">${s.number}</div>
           <div class="stage-title">Etapa ${s.number}</div>
-          <div class="stage-sponsor" style="margin-bottom:10px;">${s.sponsor || '<span style="color:var(--text-muted);">Sem patrocinador</span>'}</div>
+          <div class="stage-sponsor" style="margin-bottom:10px;">${esc(s.sponsor) || '<span style="color:var(--text-muted);">Sem patrocinador</span>'}</div>
           <div class="stage-meta">
             ${stageBadge(s.status)}
           </div>
@@ -2002,15 +2033,18 @@ const Views = {
         ${stage.status === 'active' ? `<button class="btn btn-danger" onclick="Views.Stages.closeStage('${stageId}')">🏁 Encerrar Etapa</button>` : ''}
       `;
 
-      // Tab setup
+      // Mantém a aba ao atualizar a mesma etapa; volta para Info ao trocar de etapa
+      if (this._detailStageId !== stageId) { this._detailStageId = stageId; this._detailTab = 'info'; }
       document.querySelectorAll('#sd-tabs .tab').forEach(tab => {
         tab.onclick = () => {
           document.querySelectorAll('#sd-tabs .tab').forEach(t => t.classList.remove('active'));
           tab.classList.add('active');
+          this._detailTab = tab.dataset.tab;
           this.renderDetailTab(stageId, tab.dataset.tab);
         };
+        tab.classList.toggle('active', tab.dataset.tab === this._detailTab);
       });
-      this.renderDetailTab(stageId, 'info');
+      this.renderDetailTab(stageId, this._detailTab);
     },
 
     renderDetailTab(stageId, tab) {
@@ -2025,7 +2059,7 @@ const Views = {
               <div class="card-title mb-12">📋 Detalhes da Etapa</div>
               <div style="display:flex;flex-direction:column;gap:10px;">
                 <div class="flex justify-between"><span class="text-secondary">Número</span><strong>${stage.number}</strong></div>
-                <div class="flex justify-between"><span class="text-secondary">Patrocinador</span><strong>${stage.sponsor || '—'}</strong></div>
+                <div class="flex justify-between"><span class="text-secondary">Patrocinador</span><strong>${esc(stage.sponsor) || '—'}</strong></div>
                 <div class="flex justify-between"><span class="text-secondary">Status</span>${stageBadge(stage.status)}</div>
                 <div class="flex justify-between"><span class="text-secondary">Abertura de Inscrições</span><strong>${dateFmt(stage.openDate)}</strong></div>
                 <div class="flex justify-between"><span class="text-secondary">Fechamento de Inscrições</span><strong>${dateFmt(stage.closeDate)}</strong></div>
@@ -2055,7 +2089,7 @@ const Views = {
             return a ? `<div class="flex items-center gap-12" style="padding:10px 12px;background:var(--bg-card);border-radius:8px;border:1px solid var(--border);">
               <span style="color:var(--text-muted);font-size:13px;">${i+1}.</span>
               ${avatarEl(a.name, gender==='M'?'#00d4ff':'#a855f7')}
-              <span style="font-weight:600;">${a.name}</span>
+              <span style="font-weight:600;">${esc(a.name)}</span>
               <span style="margin-left:auto;" class="badge badge-${gender.toLowerCase()}">${gender==='M'?'Masculino':'Feminino'}</span>
               ${stage.status === 'open' ? `<button class="btn btn-danger btn-sm" onclick="Views.Stages.removeReg('${stageId}','${id}','${gender}')">✕</button>` : ''}
             </div>` : '';
@@ -2083,7 +2117,7 @@ const Views = {
           }
           return groups.map(g => {
             const standings = Scoring.computeGroupStandings(g, athletes);
-            const gAthletes = g.athleteIds.map(id => athletes.find(a => a.id === id)?.name || '?');
+            const gAthletes = g.athleteIds.map(id => esc(athletes.find(a => a.id === id)?.name || '?'));
             return `<div class="group-card">
               <div class="group-header">
                 <div class="group-title">Grupo ${g.number}</div>
@@ -2100,11 +2134,11 @@ const Views = {
                   const ptCfg = DB.ptConfig();
                   return `<div class="standing-row">
                     <span class="rank-num rank-${i+1<=3?i+1:'n'}" style="width:24px;height:24px;font-size:11px;">${i+1}</span>
-                    <span style="font-weight:600;">${a?.name||'?'}</span>
+                    <span style="font-weight:600;">${esc(a?.name||'?')}</span>
                     <span style="color:var(--green);">${s.wins}</span>
                     <span style="color:var(--cyan);">${s.gamesFor}</span>
                     <span style="color:var(--red);">${s.gamesAgainst}</span>
-                    <span style="font-weight:700;">${ptCfg[s.pos]||0}</span>
+                    <span style="font-weight:700;">${Scoring.groupCounts(g, stage) ? (ptCfg[s.pos]||0) : '—'}</span>
                   </div>`;
                 }).join('')}
               </div>
@@ -2138,7 +2172,7 @@ const Views = {
           if (!groups.length) return `<div class="empty-state" style="padding:20px;"><p>Grupos não formados ainda.</p></div>`;
           return groups.map(g => {
             const gAthletes = g.athleteIds.map(id => athletes.find(a => a.id === id));
-            const getNames = (ids) => ids.map(id => { const a = athletes.find(x => x.id === id); return a?.name || '?'; }).join(' + ');
+            const getNames = (ids) => ids.map(id => { const a = athletes.find(x => x.id === id); return esc(a?.name || '?'); }).join(' + ');
             return `<div class="group-card mb-12">
               <div class="group-header">
                 <div class="group-title">Grupo ${g.number} — ${gender==='M'?'Masculino':'Feminino'}</div>
@@ -2156,11 +2190,11 @@ const Views = {
                     <div class="match-info" style="text-align:right;">Dupla B</div>
                   </div>
                   <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end;">
-                    ${m.courtId ? `<span style="font-size:11px;color:var(--text-muted);">📍 ${DB.courts().find(c=>c.id===m.courtId)?.name||'?'} ${m.scheduledAt!=null?'• '+ScheduleEngine.minToTime(m.scheduledAt):''}</span>` : ''}
+                    ${m.courtId ? `<span style="font-size:11px;color:var(--text-muted);">📍 ${esc(DB.courts().find(c=>c.id===m.courtId)?.name||'?')} ${m.scheduledAt!=null?'• '+ScheduleEngine.minToTime(m.scheduledAt):''}</span>` : ''}
                     ${m.status !== 'done' ? `
                       <button class="btn btn-success btn-sm" onclick="Views.Matches.openResult('${stageId}','${g.id}','${m.id}','${gender}')">Registrar Resultado</button>
                       ${m.status==='waiting'?`<button class="btn btn-warning btn-sm" onclick="Views.Matches.setLive('${stageId}','${g.id}','${m.id}','${gender}')">▶ Em Andamento</button>`:''}
-                    ` : `<span class="badge badge-done">✅ Encerrado</span>`}
+                    ` : `<span class="badge badge-done">✅ Encerrado</span><button class="btn btn-secondary btn-sm" title="Corrigir resultado" onclick="Views.Matches.openResult('${stageId}','${g.id}','${m.id}','${gender}')">✏️ Corrigir</button>`}
                   </div>
                 </div>`;
               }).join('')}
@@ -2205,6 +2239,8 @@ const Views = {
       stage.duration = parseInt($('ms-duration').value);
       stage.interval = parseInt($('ms-interval').value);
       DB.saveStages(stages);
+      Scoring.updateSeasonRanking(id, 'M');
+      Scoring.updateSeasonRanking(id, 'F');
       Modal.close('modal-stage');
       Toast.show('Etapa atualizada!', 'success');
       if (App.currentView === 'stage-detail') this.renderDetail(id);
@@ -2265,14 +2301,15 @@ const Views = {
     },
 
     closeStage(stageId) {
-      if (!confirm('Encerrar etapa? A classificação geral será atualizada.')) return;
       const stages = DB.stages();
       const stage = stages.find(s => s.id === stageId);
+      const pending = Scoring.pendingMatches(stage);
+      const warn = pending ? `Atenção: ${pending} jogo(s) sem resultado. Só pontua quem jogou.\n\n` : '';
+      if (!confirm(warn + 'Encerrar etapa? A classificação geral será atualizada.')) return;
       stage.status = 'closed';
-      // Compute results
+      DB.saveStages(stages);
       Scoring.updateSeasonRanking(stageId, 'M');
       Scoring.updateSeasonRanking(stageId, 'F');
-      DB.saveStages(stages);
       Toast.show('Etapa encerrada! Ranking geral atualizado.', 'success');
       this.renderDetail(stageId);
     },
@@ -2287,7 +2324,7 @@ const Views = {
       const stages = DB.stages().filter(s => s.status === 'open');
       const sel = $('reg-stage-select');
       sel.innerHTML = '<option value="">Selecione a etapa...</option>' +
-        stages.map(s => `<option value="${s.id}">Etapa ${s.number}${s.sponsor?' — '+s.sponsor:''}</option>`).join('');
+        stages.map(s => `<option value="${s.id}">Etapa ${s.number}${s.sponsor?' — '+esc(s.sponsor):''}</option>`).join('');
       if (preSelectStageId) {
         sel.value = preSelectStageId;
         this.onStageChange();
@@ -2312,12 +2349,12 @@ const Views = {
       const q = $('reg-athlete-search').value.trim().toLowerCase();
       const container = $('reg-search-results');
       if (!q) { container.innerHTML = ''; return; }
-      const athletes = DB.athletes().filter(a => a.name.toLowerCase().includes(q) || (a.contact||'').includes(q));
+      const athletes = DB.athletes().filter(a => !a.deleted).filter(a => a.name.toLowerCase().includes(q) || (a.contact||'').includes(q));
       container.innerHTML = athletes.slice(0, 5).map(a => `
         <div style="display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;margin-bottom:6px;cursor:pointer;"
           onclick="Views.Register.selectExistingAthlete('${a.id}')">
           ${avatarEl(a.name, a.gender==='M'?'#00d4ff':'#a855f7', 28)}
-          <span style="font-weight:600;">${a.name}</span>
+          <span style="font-weight:600;">${esc(a.name)}</span>
           <span class="badge badge-${a.gender.toLowerCase()}" style="margin-left:auto;">${a.gender==='M'?'Masc':'Fem'}</span>
         </div>
       `).join('') || '<div style="font-size:13px;color:var(--text-muted);padding:8px;">Nenhum atleta encontrado.</div>';
@@ -2332,7 +2369,7 @@ const Views = {
       $('reg-contact').value = a.contact || '';
       $('reg-birthdate').value = a.birthdate || '';
       $('reg-athlete-search').value = a.name;
-      $('reg-search-results').innerHTML = `<div class="badge badge-open" style="margin-bottom:8px;">✅ ${a.name} selecionado</div>`;
+      $('reg-search-results').innerHTML = `<div class="badge badge-open" style="margin-bottom:8px;">✅ ${esc(a.name)} selecionado</div>`;
       Toast.show(`Atleta ${a.name} selecionado.`, 'info');
     },
 
@@ -2347,7 +2384,13 @@ const Views = {
       if (!name || !gender) { Toast.show('Nome e categoria são obrigatórios.', 'error'); return; }
 
       let athletes = DB.athletes();
-      let athlete = this._selectedAthlete || athletes.find(a => a.name.toLowerCase() === name.toLowerCase() && a.gender === gender);
+      const sameName = a => a.name.trim().toLowerCase() === name.toLowerCase();
+      // A seleção só vale se o nome não foi alterado depois
+      const selected = this._selectedAthlete && sameName(this._selectedAthlete) ? this._selectedAthlete : null;
+      if (selected && selected.gender !== gender) {
+        Toast.show(`${selected.name} está cadastrado(a) em outra categoria. Ajuste a categoria ou o cadastro.`, 'error'); return;
+      }
+      let athlete = selected || athletes.find(a => !a.deleted && sameName(a) && a.gender === gender);
       if (!athlete) {
         athlete = { id: DB.uid(), name, gender, contact: $('reg-contact').value.trim(), birthdate: $('reg-birthdate').value, createdAt: Date.now() };
         athletes.push(athlete);
@@ -2391,8 +2434,8 @@ const Views = {
           const a = athletes.find(x => x.id === id);
           return a ? `<div style="display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;">
             <span style="color:var(--text-muted);font-size:12px;">${i+1}.</span>
-            <span style="font-weight:600;">${a.name}</span>
-            <span style="margin-left:auto;font-size:12px;color:var(--text-muted);">${a.contact||''}</span>
+            <span style="font-weight:600;">${esc(a.name)}</span>
+            <span style="margin-left:auto;font-size:12px;color:var(--text-muted);">${esc(a.contact) || ''}</span>
           </div>` : '';
         }).join('')}</div>` : '<div style="color:var(--text-muted);font-size:13px;">Nenhum inscrito ainda.</div>';
       });
@@ -2414,7 +2457,7 @@ const Views = {
       const sel = $('groups-stage-select');
       const prev = sel.value;
       sel.innerHTML = '<option value="">Selecione a etapa...</option>' +
-        stages.map(s => `<option value="${s.id}">Etapa ${s.number}${s.sponsor?' — '+s.sponsor:''}</option>`).join('');
+        stages.map(s => `<option value="${s.id}">Etapa ${s.number}${s.sponsor?' — '+esc(s.sponsor):''}</option>`).join('');
       if (prev) sel.value = prev;
       if (sel.value) this.onStageChange();
       else $('groups-content').innerHTML = '<div class="empty-state"><div class="icon">👥</div><h3>Selecione uma etapa</h3></div>';
@@ -2455,11 +2498,7 @@ const Views = {
         const without = regs.filter(id => !rankedIds.includes(id));
         const orderedIds = [...withPts, ...without];
 
-        const previewGroups = [];
-        for (let i = 0; i < orderedIds.length; i += 4) {
-          const slice = orderedIds.slice(i, i + 4);
-          previewGroups.push({ number: Math.floor(i/4)+1, athleteIds: slice });
-        }
+        const previewGroups = GroupManager.split(orderedIds).map((ids, i) => ({ number: i + 1, athleteIds: ids }));
 
         // Generate preview matches (same round-robin logic)
         const genPreviewMatches = (ids) => {
@@ -2478,7 +2517,7 @@ const Views = {
           return [{ round: 1, pairA: [A], pairB: [B] }];
         };
 
-        const getName = id => athletes.find(a => a.id === id)?.name || '?';
+        const getName = id => esc(athletes.find(a => a.id === id)?.name || '?');
         const getNames = ids => ids.map(getName).join(' + ');
 
         container.innerHTML = `
@@ -2524,26 +2563,26 @@ const Views = {
       const ptCfg = DB.ptConfig();
       container.innerHTML = groups.map(g => {
         const standings = Scoring.computeGroupStandings(g, athletes);
-        const getNames = (ids) => ids.map(id => athletes.find(a=>a.id===id)?.name||'?').join(' / ');
+        const getNames = (ids) => ids.map(id => esc(athletes.find(a=>a.id===id)?.name||'?')).join(' / ');
         const done = g.matches.filter(m=>m.status==='done').length;
         return `<div class="group-card">
           <div class="group-header">
             <div class="group-title">Grupo ${g.number}</div>
             <span style="font-size:12px;color:var(--text-muted);">${done}/${g.matches.length} jogos concluídos</span>
           </div>
-          <div class="group-athletes">${g.athleteIds.map(id=>`<span class="athlete-tag">${athletes.find(a=>a.id===id)?.name||'?'}</span>`).join('')}</div>
+          <div class="group-athletes">${g.athleteIds.map(id=>`<span class="athlete-tag">${esc(athletes.find(a=>a.id===id)?.name||'?')}</span>`).join('')}</div>
           <div class="group-standings mb-12">
             <div class="standing-row header"><span>Pos</span><span>Atleta</span><span>V</span><span>GF</span><span>GA</span><span>Saldo</span><span>Pts Etapa</span></div>
             ${standings.map((s, i) => {
               const a = athletes.find(x=>x.id===s.id);
               return `<div class="standing-row">
                 <span class="rank-num rank-${i+1<=3?i+1:'n'}" style="width:22px;height:22px;font-size:10px;">${i+1}</span>
-                <span style="font-weight:600;">${a?.name||'?'}</span>
+                <span style="font-weight:600;">${esc(a?.name||'?')}</span>
                 <span style="color:var(--green);">${s.wins}</span>
                 <span style="color:var(--cyan);">${s.gamesFor}</span>
                 <span style="color:var(--red);">${s.gamesAgainst}</span>
                 <span style="color:${s.gamesFor-s.gamesAgainst>=0?'var(--green)':'var(--red)'}">${s.gamesFor-s.gamesAgainst>=0?'+':''}${s.gamesFor-s.gamesAgainst}</span>
-                <span style="font-weight:700;color:var(--cyan);">${ptCfg[s.pos]||0}</span>
+                <span style="font-weight:700;color:var(--cyan);">${Scoring.groupCounts(g, stage) ? (ptCfg[s.pos]||0) : '—'}</span>
               </div>`;
             }).join('')}
           </div>
@@ -2560,9 +2599,9 @@ const Views = {
                 <div class="match-score">${sc||'vs'}</div>
                 <div class="match-team" style="text-align:right;">
                   <div class="player">${getNames(m.pairB)}</div>
-                  ${court?`<div class="match-info" style="text-align:right;">${court.name} ${m.scheduledAt!=null?'• '+ScheduleEngine.minToTime(m.scheduledAt):''}</div>`:''}
+                  ${court?`<div class="match-info" style="text-align:right;">${esc(court.name)} ${m.scheduledAt!=null?'• '+ScheduleEngine.minToTime(m.scheduledAt):''}</div>`:''}
                 </div>
-                ${m.status!=='done'?`<button class="btn btn-success btn-sm" onclick="Views.Matches.openResult('${stageId}','${g.id}','${m.id}','${gender}')">📝 Resultado</button>`:''}
+                ${m.status!=='done'?`<button class="btn btn-success btn-sm" onclick="Views.Matches.openResult('${stageId}','${g.id}','${m.id}','${gender}')">📝 Resultado</button>`:`<button class="btn btn-secondary btn-sm" title="Corrigir resultado" onclick="Views.Matches.openResult('${stageId}','${g.id}','${m.id}','${gender}')">✏️ Corrigir</button>`}
               </div>`;
             }).join('')}
           </div>
@@ -2597,9 +2636,9 @@ const Views = {
         <div class="flex items-center gap-12 mb-12" style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:12px 16px;">
           <span style="font-size:13px;color:var(--text-muted);min-width:42px;">Set ${i+1}</span>
           <div style="display:flex;align-items:center;gap:10px;flex:1;">
-            <input type="number" class="form-control set-score-a" data-set="${i}" value="${s.a||''}" placeholder="0" min="0" max="7" style="width:70px;text-align:center;font-size:20px;font-weight:700;">
+            <input type="number" class="form-control set-score-a" data-set="${i}" value="${s.a ?? ''}" placeholder="0" min="0" max="7" style="width:70px;text-align:center;font-size:20px;font-weight:700;">
             <span style="color:var(--text-muted);font-size:18px;">—</span>
-            <input type="number" class="form-control set-score-b" data-set="${i}" value="${s.b||''}" placeholder="0" min="0" max="7" style="width:70px;text-align:center;font-size:20px;font-weight:700;">
+            <input type="number" class="form-control set-score-b" data-set="${i}" value="${s.b ?? ''}" placeholder="0" min="0" max="7" style="width:70px;text-align:center;font-size:20px;font-weight:700;">
           </div>
           ${sets.length > 1 ? `<button class="btn btn-danger btn-sm" onclick="Views.Matches._removeSet(${i})">✕</button>` : ''}
         </div>
@@ -2622,7 +2661,8 @@ const Views = {
       const sets = [];
       const aInputs = document.querySelectorAll('.set-score-a');
       const bInputs = document.querySelectorAll('.set-score-b');
-      aInputs.forEach((inp, i) => sets.push({ a: parseInt(inp.value)||0, b: parseInt(bInputs[i].value)||0 }));
+      const val = inp => inp.value.trim() === '' ? '' : parseInt(inp.value);
+      aInputs.forEach((inp, i) => sets.push({ a: val(inp), b: val(bInputs[i]) }));
       return sets;
     },
 
@@ -2633,6 +2673,9 @@ const Views = {
       const gender = $('mr-gender').value;
       const sets = this._getSets();
       if (!sets.length) { Toast.show('Insira pelo menos 1 set.', 'error'); return; }
+      if (sets.some(s => !(s.a >= 0 && s.b >= 0) || s.a === '' || s.b === '')) { Toast.show('Preencha o placar das duas duplas em todos os sets.', 'error'); return; }
+      if (sets.some(s => s.a === s.b)) { Toast.show('Um set não pode terminar empatado.', 'error'); return; }
+      if (!Scoring.matchDecided({ status: 'done', score: sets })) { Toast.show('Sets empatados: adicione o set de desempate.', 'error'); return; }
 
       const stages = DB.stages();
       const stage = stages.find(s => s.id === stageId);
@@ -2649,7 +2692,9 @@ const Views = {
       // Refresh current view
       if (App.currentView === 'stage-detail') Views.Stages.renderDetail(stageId);
       else if (App.currentView === 'groups') Views.Groups.renderGroups();
-      else if (App.currentView === 'scoreboard') Views.Scoreboard.renderCourts();
+      else if (App.currentView === 'scoreboard') {
+        Views.Scoreboard.renderCourts(); Views.Scoreboard.renderRanking(); Views.Scoreboard.renderUpcoming();
+      }
       Views.Dashboard.render();
     },
 
@@ -2677,7 +2722,7 @@ const Views = {
       const sel = $('sched-stage-select');
       const prev = sel.value;
       sel.innerHTML = '<option value="">Selecione a etapa...</option>' +
-        stages.map(s => `<option value="${s.id}">Etapa ${s.number}${s.sponsor?' — '+s.sponsor:''}</option>`).join('');
+        stages.map(s => `<option value="${s.id}">Etapa ${s.number}${s.sponsor?' — '+esc(s.sponsor):''}</option>`).join('');
       if (prev) sel.value = prev;
       if (sel.value) { this._stageId = sel.value; this.renderGrid(); }
       else $('schedule-content').innerHTML = '<div class="empty-state"><div class="icon">📋</div><h3>Selecione uma etapa</h3></div>';
@@ -2724,7 +2769,7 @@ const Views = {
       container.innerHTML = `
         <div class="schedule-grid" style="grid-template-columns:90px ${usedCourts.map(()=>'1fr').join(' ')};">
           <div class="schedule-header">Horário</div>
-          ${usedCourts.map(c => `<div class="schedule-header">🏖️ ${c.name}</div>`).join('')}
+          ${usedCourts.map(c => `<div class="schedule-header">🏖️ ${esc(c.name)}</div>`).join('')}
           ${times.map(t => {
             const timeStr = ScheduleEngine.minToTime(t);
             return `<div class="time-label">${timeStr}</div>
@@ -2735,7 +2780,7 @@ const Views = {
                 ondragleave="this.classList.remove('dragover')"
                 ondrop="Views.Schedule.onDrop(event,'${stageId}','${court.id}',${t})">
                 ${matches.map(m => {
-                  const getNames = (ids) => ids.map(id => athletes.find(a=>a.id===id)?.name||'?').join('/');
+                  const getNames = (ids) => ids.map(id => esc(athletes.find(a=>a.id===id)?.name||'?')).join('/');
                   const cls = m.status==='live'?'chip-live':m.status==='done'?'chip-done':'chip-wait';
                   return `<div class="match-chip ${cls}"
                     draggable="true"
@@ -2802,7 +2847,7 @@ const Views = {
       const stages = DB.stages().filter(s => s.status === 'active' || s.status === 'closed');
       const sel = $('sb-stage-select');
       sel.innerHTML = '<option value="">Selecione a etapa...</option>' +
-        stages.map(s => `<option value="${s.id}">Etapa ${s.number}${s.sponsor?' — '+s.sponsor:''}</option>`).join('');
+        stages.map(s => `<option value="${s.id}">Etapa ${s.number}${s.sponsor?' — '+esc(s.sponsor):''}</option>`).join('');
       // Auto-select active
       const active = stages.find(s => s.status === 'active');
       if (active) { sel.value = active.id; this._stageId = active.id; }
@@ -2865,7 +2910,7 @@ const Views = {
         const isInUse = courtMatches.some(m => m.status === 'live');
         return `<div class="court-panel mb-16">
           <div class="court-panel-header">
-            <div class="court-name">🏖️ ${court.name}</div>
+            <div class="court-name">🏖️ ${esc(court.name)}</div>
             <div style="display:flex;align-items:center;gap:8px;">
               <div class="court-status-dot" style="background:${isInUse?'var(--green)':'var(--text-muted)'};${isInUse?'animation:pulse-badge 1.5s infinite;':''}"></div>
               <span style="font-size:12px;color:var(--text-muted);">${isInUse?'Em uso':'Livre'}</span>
@@ -2873,7 +2918,7 @@ const Views = {
           </div>
           <div class="court-panel-body">
             ${courtMatches.map(m => {
-              const getNames = (ids) => ids.map(id => athletes.find(a=>a.id===id)?.name||'?').join(' + ');
+              const getNames = (ids) => ids.map(id => esc(athletes.find(a=>a.id===id)?.name||'?')).join(' + ');
               const scoreStr = m.score ? m.score.map(s=>`${s.a}-${s.b}`).join(', ') : '';
               const cls = m.status==='live'?'live':m.status==='done'?'done':'waiting';
               return `<div class="scoreboard-match ${cls}"
@@ -2887,7 +2932,7 @@ const Views = {
                   <div class="sm-info">Gr${m.groupNumber} R${m.round} ${m.gender==='M'?'Masc':'Fem'} ${m.scheduledAt!=null?'• '+ScheduleEngine.minToTime(m.scheduledAt):''}</div>
                   <div style="display:flex;gap:6px;">
                     ${m.status==='waiting'?`<button class="btn btn-warning btn-sm" onclick="Views.Matches.setLive('${stageId}','${m.groupId}','${m.id}','${m.gender}');Views.Scoreboard.renderCourts()">▶ Live</button>`:''}
-                    ${m.status!=='done'?`<button class="btn btn-success btn-sm" onclick="Views.Matches.openResult('${stageId}','${m.groupId}','${m.id}','${m.gender}')">📝</button>`:''}
+                    ${m.status!=='done'?`<button class="btn btn-success btn-sm" onclick="Views.Matches.openResult('${stageId}','${m.groupId}','${m.id}','${m.gender}')">📝</button>`:`<button class="btn btn-secondary btn-sm" title="Corrigir resultado" onclick="Views.Matches.openResult('${stageId}','${m.groupId}','${m.id}','${m.gender}')">✏️ Corrigir</button>`}
                     <span class="badge ${m.status==='live'?'badge-live':m.status==='done'?'badge-done':'badge-wait'}">${m.status==='live'?'🟢 Live':m.status==='done'?'✅ Fim':'⏳ Aguard.'}</span>
                   </div>
                 </div>
@@ -2903,7 +2948,7 @@ const Views = {
       $('sb-ranking-list').innerHTML = top.length ? `<div style="display:flex;flex-direction:column;gap:4px;">
         ${top.map((r, i) => `<div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;${i<3?'background:rgba(255,255,255,0.04);':''}">
           <span class="rank-num rank-${i+1<=3?i+1:'n'}" style="width:26px;height:26px;font-size:11px;">${i+1<=3?['🥇','🥈','🥉'][i]:i+1}</span>
-          <span style="flex:1;font-weight:600;font-size:14px;">${r.name}</span>
+          <span style="flex:1;font-weight:600;font-size:14px;">${esc(r.name)}</span>
           <span style="font-family:var(--font-head);font-weight:800;color:var(--cyan);">${r.total}</span>
         </div>`).join('')}
       </div>` : '<div style="color:var(--text-muted);font-size:13px;text-align:center;padding:20px;">Sem dados.</div>';
@@ -2922,7 +2967,7 @@ const Views = {
       });
       allMatches.sort((a,b)=>(a.scheduledAt||0)-(b.scheduledAt||0));
       $('sb-upcoming').innerHTML = allMatches.slice(0,5).map(m => {
-        const getNames = (ids) => ids.map(id=>athletes.find(a=>a.id===id)?.name||'?').join('/');
+        const getNames = (ids) => ids.map(id=>esc(athletes.find(a=>a.id===id)?.name||'?')).join('/');
         return `<div style="padding:8px;border-bottom:1px solid var(--border);font-size:13px;">
           <div style="display:flex;justify-content:space-between;margin-bottom:2px;">
             <span style="color:var(--yellow);font-weight:600;">${ScheduleEngine.minToTime(m.scheduledAt)}</span>
@@ -2955,7 +3000,7 @@ const Views = {
         }).join('');
         return `<tr class="${rowClass}">
           <td><span class="rank-num rank-${i+1<=3?i+1:'n'}">${i+1<=3?['🥇','🥈','🥉'][i]:i+1}</span></td>
-          <td><div style="display:flex;align-items:center;gap:10px;">${avatarEl(r.name,this._gender==='M'?'#00d4ff':'#a855f7')}<span style="font-weight:600;">${r.name}</span></div></td>
+          <td><div style="display:flex;align-items:center;gap:10px;">${avatarEl(r.name,this._gender==='M'?'#00d4ff':'#a855f7')}<span style="font-weight:600;">${esc(r.name)}</span></div></td>
           ${stageCells}
           <td class="pts-cell">${r.total}</td>
         </tr>`;
@@ -2976,9 +3021,9 @@ const Views = {
       $('courts-grid').innerHTML = courts.length ? courts.map(c => {
         const [cls, label] = statusMap[c.status] || statusMap.free;
         return `<div class="court-card">
-          <div class="court-card-name">🏖️ ${c.name}</div>
+          <div class="court-card-name">🏖️ ${esc(c.name)}</div>
           <div class="court-card-meta">
-            <div class="court-meta-item">🏷️ Piso: ${c.surface || '—'}</div>
+            <div class="court-meta-item">🏷️ Piso: ${esc(c.surface) || '—'}</div>
             <div class="court-meta-item">${c.covered==='true'||c.covered===true?'🏠 Coberta':'☀️ Descoberta'}</div>
             ${c.capacity ? `<div class="court-meta-item">👥 Capacidade: ${c.capacity}</div>` : ''}
           </div>
@@ -3080,7 +3125,7 @@ const Views = {
       const placeCard = (p, cls, medal, rank) => p ? `
         <div class="podium-place ${cls}">
           <div class="podium-avatar">${medal}</div>
-          <div class="podium-name">${p.name}</div>
+          <div class="podium-name">${esc(p.name)}</div>
           <div class="podium-pts">${p.total} pts</div>
           <div class="podium-block">${rank}</div>
         </div>` : '';
@@ -3095,7 +3140,7 @@ const Views = {
       $('podium-table').innerHTML = ranking.map((r, i) => `
         <tr>
           <td><span class="rank-num rank-${i+1<=3?i+1:'n'}">${i+1<=3?['🥇','🥈','🥉'][i]:i+1}</span></td>
-          <td style="font-weight:600;">${r.name}</td>
+          <td style="font-weight:600;">${esc(r.name)}</td>
           <td class="pts-cell">${r.total}</td>
           <td style="color:var(--text-muted);">${Object.keys(r.stagePoints).length} etapas</td>
         </tr>`).join('');
@@ -3153,6 +3198,9 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!DB.stages().length) {
     Views.Stages.initStages();
   }
+
+  // Corrige pontos gravados por versões anteriores
+  DB.stages().forEach(s => ['M', 'F'].forEach(g => Scoring.updateSeasonRanking(s.id, g)));
 
   App.init();
 });
